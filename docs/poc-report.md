@@ -1,0 +1,11 @@
+# P0-1~5 실증 계획
+R06 R09 R10 R13~15 | NOT_RUN
+[Discord Voice](https://docs.discord.com/developers/topics/voice-connections) 및 [Guild](https://docs.discord.com/developers/resources/guild) 기준. DAVE 협상, 동시 두 화자 PCM 분리, 효과음 중 수신, 재키잉과 재접속을 각각 확인한다. 접속만으로 통과 처리하지 않는다.
+테스트 서버에 bot 및 applications.commands 설치. View Channel, Connect, Speak, Mute Members, 메시지 게시 권한과 테스트 대상보다 높은 역할 필요. 관리자 권한 불필요. .env의 DISCORD_*에 직접 입력. 참가 동의 및 채널 공지 후 테스트한다.
+3/6/10명 각각 30분, 모델별 표본 수와 TP FP TN FN, 발화 종료부터 판정까지 p95, 드롭 집계만 기록. 보관 정책 및 전원 별도 동의 전 외부 전송 금지. 실제 음소거 전후 강제 종료 및 외부 관리자 변경 실험 필요. 모호한 대상은 관리자가 개별 확인한다. DAVE 라이브러리 및 STT 모델 선정 보류.
+[로컬 운영](https://tailscale.com/docs/features/tailscale-funnel)은 로그인 후 실제 HTTPS 호스트에 /auth/discord/callback 등록 예정. 공개 승인 전 Funnel 실행 금지.
+P0-1 R09 R15 T26 부분 실증. poc/receive.cjs, poc/package*.json. poc에서 node receive.cjs (Node 22.16.0, @discordjs/voice 0.19.2, davey 0.1.12, opusscript 0.0.8). 동의한 두 명 채널. 첫 연결 DAVE 1 이후 stream error FAIL. 2초 대기 후 재시도 DAVE 1 및 30초 PCM 분리 PASS. peak 400 이상 각 196/897패킷, 두 번째 화자 패킷 중 첫 화자 수신 후 50ms 이내 29건. 실제 발화 내용과 화자 정답 대조, 재현성, 재키잉, 효과음, STT, mute NOT_RUN. 다음 P0-2. 실행 전 두 사람 동의 재확인 필요.
+P0-3 R09 R15 T23 T36 부분 실증. poc/live_stt.py, poc/receive.cjs, stt-worker/requirements-poc.lock. .runtime/python.exe poc/live_stt.py 실제 2인 동의 세션 45초 DAVE 1, faster-whisper 1.2.1 Systran small CPU int8, 파이프 처리. 수신→로컬 인식 PASS. 24청크, 치킨/게임 각각 A 4/0 B 1/4. B 추가 1건 원인 미확인. 마지막 임계치 초과 프레임부터 매칭까지 전체 청크 중앙값 2620.5ms. 정확도와 p95 목표 판정 불가. 원음 및 전체 문장 저장 없음. pytest 40 PASS. 다음 GPU 지연 최적화, P0-2 효과음 공존 및 P0-4 실증 NOT_RUN.
+P0-3 T36 poc/live_stt.py 및 stt-worker/requirements-poc.lock 변경. 첫 CUDA 추론 FAIL cublas64_12.dll 누락. .runtime/python.exe -m pip install nvidia-cublas-cu12 후 .runtime/python.exe poc/live_stt.py --bench --gpu 및 --bench PASS. RTX 3060 Ti fp16 75/82ms, CPU int8 1059/1097ms (2초 무음 10회 워밍업 후 중앙값/p95). 실제 대화와 게임 동시 부하 NOT_RUN. 동의한 2명 확인 후 --gpu 실행 예정.
+P0-4 R06 R14 T27~28 실제 동의한 1명 정상 경로 PASS. node poc/mute_test.cjs <동의한 대상> --consented 실행. Discord 서버 mute=true 및 Gateway 이벤트 확인, 약 3초 후 mute=false 재조회, 외부 변경 감지 없음. SQLite RESTORED 및 미처리 0. 실장애 재시작·관리자 동시 변경 및 서바이벌 게임 통합 NOT_RUN.
+P0-4 정정. 사용자 음소거 미작동 제보. 이전 PASS 범위는 Discord 상태 전환과 원장 복구에 한정. 실제 청취 차단은 미확인, 사용자 관측 시점 확인 필요. 공개 게임 서바이벌 음소거 미연동. 추가 변경 없음.
