@@ -12,7 +12,7 @@ class Settings:
 
     def __post_init__(self):
         if (
-            self.mode not in ("score", "survival")
+            self.mode not in ("score", "survival", "bet")
             or type(self.total_rounds) != int
             or not 1 <= self.total_rounds <= 10
             or type(self.round_seconds) != int
@@ -23,18 +23,20 @@ class Settings:
 
 class Rooms:
     def __init__(self):
-        self.by_guild = {}
+        self.by_channel = {}
 
-    def reserve(self, guild, room):
-        if guild in self.by_guild:
+    def reserve(self, guild, room, channel=None):
+        key = (guild, channel)
+        if key in self.by_channel:
             raise ValueError
-        self.by_guild[guild] = room
+        self.by_channel[key] = room
 
 
 class Actor:
     def __init__(self, game):
         self.game = game
         self.observe = None
+        self.location = None
         self.sequence = 0
         self.acks = {}
         self.id = uuid4().hex
@@ -56,7 +58,7 @@ class Actor:
             g.players.remove(user)
             g.ready.discard(user)
             g.score.pop(user)
-            if g.players:
+            if g.players and user == g.host:
                 g.host = g.players[0]
         g.order = g.players.copy()
         self.sequence += 1

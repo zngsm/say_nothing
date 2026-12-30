@@ -21,11 +21,20 @@ def begin(mode="score", n=3, seed=1, *, duo_test=False):
     return g
 
 
+def ready_at_30(g):
+    if not g.confirmed:
+        g.command(g.host, "question.submit", {"text": "", "confirmed": True})
+    g.time = 30
+    for u in g.players:
+        g.command(u, "word.submit", {"auto": True, "confirmed": True})
+    assert g.phase == "COUNTDOWN"
+
+
 def play(mode="score"):
     g = begin(mode)
-    for t in (30, 33):
-        g.time = t
-        assert g.tick()
+    ready_at_30(g)
+    g.time = 33
+    assert g.tick()
     g.time = 40
     return g
 
@@ -39,12 +48,14 @@ def test_T02_06_T20(n):
     for seed in range(15):
         g = begin(n=n, seed=seed)
         assert set(map(g.target, g.players)) == set(g.players)
+        g.command("1", "question.submit", {"text": "오늘은?", "confirmed": True})
         for u in g.players:
             assert u != g.target(u) and g.suggest(u) != g.suggest(u)
             g.command(u, "word.submit", {"word": "피자", "confirmed": True})
         with pytest.raises(ValueError):
             g.command("2", "question.submit", {"text": "", "confirmed": True})
-        g.command("1", "question.submit", {"text": "", "confirmed": True})
+        with pytest.raises(ValueError):
+            g.command("1", "question.submit", {"text": "", "confirmed": True})
         assert g.phase == "COUNTDOWN" and not g.tick() and len(g.used) == n
         for u in g.players:
             s = g.view(u)
@@ -135,6 +146,7 @@ def test_T01_T21_T29():
         g.command("2", "game.pause", {})
     rooms = Rooms()
     rooms.reserve("1", g)
+    rooms.reserve("1", g, "other")
     with pytest.raises(ValueError):
         rooms.reserve("1", g)
 
@@ -144,3 +156,21 @@ def test_duo_requires_test_flag_and_two_players():
         begin(n=2)
     with pytest.raises(ValueError):
         begin(n=1, duo_test=True)
+
+
+def test_host_transfer_and_delegate():
+    g = play()
+    g.command("1", "game.transfer_host", {"player_id": "2"})
+    assert g.view("2")["delegate"] == "1"
+    with pytest.raises(ValueError):
+        g.command("1", "game.stop", {})
+    g.command("2", "game.pause", {})
+    g.command("2", "game.transfer_host", {"player_id": "3"})
+    g.command("3", "game.stop", {})
+    g.command("3", "game.transfer_host", {"player_id": "2"})
+    g.command("2", "game.rematch", {})
+    actor = Actor(g)
+    actor.roster("3", False)
+    assert g.host == "2"
+    actor.roster("2", False)
+    assert g.host == "1"

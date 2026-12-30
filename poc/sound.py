@@ -13,6 +13,18 @@ def tone(event):
         "finish": (784, 1.5),
     }[event]
     n = int(48000 * seconds)
+    if event == "hit":
+        # Two short descending rubbery impacts, with a gap for articulation.
+        samples = array("h", [0]) * n
+        for start, length, high, low in ((0, 4800, 980, 440), (5760, 8640, 700, 196)):
+            for i in range(length):
+                x = i / length
+                phase = 2 * pi * i / 48000 * (high + (low - high) * x / 2)
+                envelope = min(1, i / 180) * (1 - x) ** 2
+                samples[start + i] = int(
+                    6200 * envelope * (sin(phase) + 0.22 * sin(2 * phase))
+                )
+        return samples.tobytes()
     return array(
         "h",
         (

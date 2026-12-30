@@ -4,14 +4,19 @@ import asyncio
 import base64
 import json
 import struct
+import sys
 import time
 from pathlib import Path
 from uuid import uuid4
 
+from backend.cloud import Remote
 from backend.pipeline import Chunk, Local, Pipeline
 from poc.sound import tone
 
 ROOT = Path(__file__).resolve().parents[1]
+NODE = (
+    ROOT / ".node/node-v22.16.0-win-x64/node.exe" if sys.platform == "win32" else "node"
+)
 HEADER = struct.Struct("<BIdHI")
 
 
@@ -19,8 +24,17 @@ class Live:
     def __init__(self, actor):
         self.actor = actor
         self.roster = tuple(actor.game.players)
-        self.worker = Local()
-        self.pipe = Pipeline(actor, self.worker, "discord", limit=12)
+        self.reading = actor.game.reading
+        self.cloud = getattr(actor, "cloud", None)
+        self.worker = Remote(self.cloud) if self.cloud else Local()
+        self.pipe = Pipeline(
+            actor,
+            None if self.cloud else self.worker,
+            "discord",
+            mode="CLOUD" if self.cloud else "LOCAL",
+            cloud=self.worker if self.cloud else None,
+            limit=12,
+        )
         self.node = None
         self.tasks = []
         self.versions = []
@@ -36,11 +50,13 @@ class Live:
         self.node.stdin.write((json.dumps(data) + "\n").encode())
 
     async def open(self):
+        if self.cloud and set(self.roster) != self.actor.cloud_consent:
+            raise PermissionError
         await self.worker.open()
         if self.closed:
             raise OSError
         self.node = await asyncio.create_subprocess_exec(
-            ROOT / ".node/node-v22.16.0-win-x64/node.exe",
+            NODE,
             "room_voice.cjs",
             cwd=ROOT / "poc",
             stdin=asyncio.subprocess.PIPE,
@@ -50,14 +66,24 @@ class Live:
         if self.closed:
             raise OSError
         g = self.actor.game
-        self.write({"ids": self.roster, "mode": g.settings.mode, "game": g.id})
+        self.write(
+            {
+                "ids": self.roster,
+                "mode": g.settings.mode,
+                "reading": self.reading,
+                "game": g.id,
+                "location": self.actor.location,
+            }
+        )
         reply = await self.node.stdout.readexactly(2)
         if reply == b"NO":
             raise PermissionError
         if reply != b"OK":
             raise OSError
         for u in self.roster:
-            self.pipe.consent(u, True)
+            self.pipe.consent(
+                u, True, bool(self.cloud and u in self.actor.cloud_consent)
+            )
         self.sound_state = self.counters()
         self.status = "ready"
         self.tasks = [asyncio.create_task(f()) for f in (self.read, self.consume)]
@@ -81,7 +107,11 @@ class Live:
         g = self.actor.game
         if (
             any(t.done() for t in self.tasks)
-            or self.worker.proc.returncode is not None
+            or (
+                self.worker.failed
+                if self.cloud
+                else self.worker.proc.returncode is not None
+            )
             or self.node.returncode is not None
         ):
             raise OSError
@@ -99,6 +129,8 @@ class Live:
             if g.phase == "PLAYING"
             else []
         )
+        if g.reading and g.party.stage == "read":
+            target = [g.party.turn if u == g.party.reader else 0 for u in self.roster]
         if target != self.versions:
             if g.phase == "ROUND_SETTLING":
                 self.write({"cutMs": int((time.time() - (g.now() - g.cut)) * 1000)})
@@ -110,7 +142,7 @@ class Live:
         if self.sound_state:
             phase, rid, hits, correct = self.sound_state
             if rid == g.round_id:
-                if state[2] > hits:
+                if state[2] > hits and g.settings.mode != "bet":
                     self.sound("hit")
                 if state[3] > correct:
                     self.sound("guess")
@@ -129,6 +161,12 @@ class Live:
             seat, v, last, voiced, n = HEADER.unpack(
                 await stream.readexactly(HEADER.size)
             )
+            if seat == 253:
+                if not self.closed:
+                    self.actor.game.set_input_muted(
+                        {user for i, user in enumerate(self.roster) if v & (1 << i)}
+                    )
+                continue
             if seat == 254:
                 self.sound_warning = True
                 continue
@@ -137,8 +175,13 @@ class Live:
                 continue
             if not 0 < n <= 768000 or n % 3840 or not 10 <= voiced <= n // 3840:
                 raise OSError
+            first = None
+            if self.reading:
+                first = struct.unpack("<d", await stream.readexactly(8))[0]
+                if not 0 <= first <= last:
+                    raise OSError
             raw = await stream.readexactly(n)
-            self.accept(seat, v, last, voiced, raw)
+            self.accept(seat, v, last, voiced, raw, first)
             del raw
 
     def ack(self, index):
@@ -155,21 +198,26 @@ class Live:
         self.sent = None
         self.actor.sequence += 1
 
-    def accept(self, seat, v, last, voiced, raw):
+    def accept(self, seat, v, last, voiced, raw, first=None):
         import numpy as np
 
         g = self.actor.game
-        if (
-            self.closed
-            or g.phase not in ("PLAYING", "ROUND_SETTLING")
-            or (g.phase == "PLAYING" and not self.versions)
-        ):
+        if self.closed or seat >= len(self.roster):
             return
         user = self.roster[seat]
-        if not 1 <= v <= len(g.versions[user]):
+        if g.reading:
+            if not g.party.accepts(g, user, v):
+                return
+        elif (
+            g.phase not in ("PLAYING", "ROUND_SETTLING")
+            or (g.phase == "PLAYING" and not self.versions)
+            or not 1 <= v <= len(g.versions[user])
+        ):
             return
         end = g.now() - max(0, time.time() - last / 1000)
-        start = max(g.start, end - voiced * 0.02)
+        # Reading needs elapsed speech time, including pauses within a chunk.
+        duration = (last - first) / 1000 + 0.02 if first is not None else voiced * 0.02
+        start = max(g.start, end - duration)
         if start >= end:
             return
         mono = (

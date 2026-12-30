@@ -2,6 +2,8 @@
 
 from unicodedata import normalize
 
+from backend.prompts import PACKS
+
 COMMON = [
     "아니",
     "진짜",
@@ -216,8 +218,29 @@ TOPICS = [
 ]
 
 
+def compact(question):
+    return "".join(normalize("NFC", question).lower().split()).rstrip("?!.？")
+
+
+PROMPTS = {q: words for _, words, questions in PACKS for q in questions}
+EXACT = {compact(q): words for q, words in PROMPTS.items()}
+KEYS = sorted(
+    ((key, words) for keys, words, _ in PACKS for key in keys.split()),
+    key=lambda item: -len(item[0]),
+)
+
+
 def related(question):
-    text = "".join(normalize("NFC", question).split())
+    text = compact(question)
+    if text in EXACT:
+        return EXACT[text].split()
+    if any(game in text for game in ("롤", "lol", "리그오브레전드")) and any(
+        role in text for role in ("라인", "포지션")
+    ):
+        text = "롤라인"
+    for key, words in KEYS:
+        if key in text:
+            return words.split()
     return list(
         dict.fromkeys(
             word

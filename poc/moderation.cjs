@@ -87,6 +87,4 @@ class Moderation {
   }
 }
 module.exports = Moderation;
-Moderation.eligible = (member, ownerId) =>
-  !!member && !member.user.bot &&
-  (member.manageable || (!!ownerId && member.id === ownerId));
+Moderation.eligible = (member) => member?.user?.bot === false;

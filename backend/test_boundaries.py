@@ -21,13 +21,18 @@ def test_settings(patch):
 
 def test_T03_T05_T06():
     g = begin()
+    with pytest.raises(ValueError):
+        g.command("1", "word.submit", {"word": "치킨", "confirmed": True})
+    with pytest.raises(ValueError):
+        g.suggest("2")
+    g.command("1", "question.submit", {"text": "오늘은?", "confirmed": False})
+    assert "question" not in g.view("2")["me"] and not g.view("2")["question"]
+    g.command("1", "question.submit", {"text": "오늘은?", "confirmed": True})
     g.command("1", "word.submit", {"word": "치킨", "confirmed": False})
     g.command("1", "word.submit", {"word": "게임", "confirmed": False})
-    g.command("1", "question.submit", {"text": "오늘은?", "confirmed": False})
     assert g.view("1")["me"]["draft"] == "게임"
-    assert "question" not in g.view("2")["me"] and not g.view("2")["question"]
     a = Actor(g)
-    g.time = 30
+    g.time = 60
     with pytest.raises(ValueError):
         a.send(
             "1",
@@ -97,7 +102,8 @@ def test_10_rounds(n, mode):
     g.command("1", "game.start", {})
     questions = set()
     for i in range(10):
-        for step in (30, 3, 60, 3, 15):
+        g.command("1", "question.submit", {"text": "", "confirmed": True})
+        for step in (60, 3, 60, 3, 15):
             g.time += step
             assert g.tick()
             if g.phase == "COUNTDOWN":

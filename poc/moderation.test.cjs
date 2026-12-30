@@ -1,12 +1,12 @@
 const test = require("node:test"),
   assert = require("node:assert/strict"),
   Mod = require("./moderation.cjs");
-test("owner can enter survival without broadening other role exceptions", () => {
+test("voice moderation accepts humans regardless of role hierarchy", () => {
   const member = { id: "1", manageable: false, user: { bot: false } };
-  assert.equal(Mod.eligible(member, "1"), true);
-  assert.equal(Mod.eligible(member, "2"), false);
-  assert.equal(Mod.eligible({ ...member, manageable: true }, "2"), true);
-  assert.equal(Mod.eligible({ ...member, user: { bot: true } }, "1"), false);
+  assert.equal(Mod.eligible(member), true);
+  assert.equal(Mod.eligible({ ...member, manageable: true }), true);
+  assert.equal(Mod.eligible({ ...member, user: { bot: true } }), false);
+  assert.equal(Mod.eligible(null), false);
 });
 function fixture() {
   let value = false;

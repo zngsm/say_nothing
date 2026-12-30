@@ -48,7 +48,7 @@ function reset(i) {
 function flush(i, continuous = false) {
   const b = buffers[i];
   reset(i);
-  if (continuous) {
+  if (continuous && !config.reading) {
     const next = buffers[i];
     next.frames = Framer.carry(b.frames);
     if (next.frames.length) next.times = b.times.slice(-next.frames.length);
@@ -58,7 +58,9 @@ function flush(i, continuous = false) {
   }
   if (closing || !versions[i] || b.speech.length < 10) return;
   const raw = Buffer.concat(b.frames);
-  const h = Buffer.alloc(19);
+  // Reading turns use the first audible timestamp as well as the last.
+  const h = Buffer.alloc(config.reading ? 27 : 19);
+  if (config.reading) h.writeDoubleLE(b.speech[0], 19);
   h.writeUInt8(i, 0);
   h.writeUInt32LE(versions[i], 1);
   h.writeDoubleLE(b.speech.at(-1), 5);
@@ -68,14 +70,15 @@ function flush(i, continuous = false) {
   process.stdout.write(Buffer.concat([h, raw]));
 }
 async function start() {
-  const minimum = process.env.DSI_DUO_TEST === "1" ? 2 : 3;
+  const minimum = config.reading || process.env.DSI_DUO_TEST === "1" ? 2 : 3;
   if (ids.length < minimum || ids.length > 10 || new Set(ids).size !== ids.length)
     return stop();
   await client.login(env.DISCORD_BOT_TOKEN);
   if (!client.isReady())
     await new Promise((r) => client.once("clientReady", r));
-  const guild = client.guilds.cache.get(env.DISCORD_GUILD_ID);
-  const channelId = env.DISCORD_VOICE_CHANNEL_ID;
+  const [guildId, channelId] = config.location ?? [env.DISCORD_GUILD_ID, env.DISCORD_VOICE_CHANNEL_ID];
+  const guild = client.guilds.cache.get(guildId);
+  if (!guild || !guild.channels.cache.has(channelId)) return stop();
   const valid = () =>
     ids.every((id) => {
       const v = guild.voiceStates.cache.get(id);
@@ -90,7 +93,7 @@ async function start() {
           !closing &&
           v?.channelId === channelId &&
           v.serverMute === false &&
-          Moderation.eligible(v.member, guild.ownerId) &&
+          Moderation.eligible(v.member) &&
           guild.channels.cache
             .get(channelId)
             .permissionsFor(guild.members.me)
@@ -115,7 +118,7 @@ async function start() {
       return stop();
     }
     moderation = new Moderation(
-      "../mute.sqlite",
+      require("node:path").join(process.env.DSI_STATE_DIR || "..", "mute.sqlite"),
       port,
       guild.id,
       channelId,
@@ -168,7 +171,7 @@ async function start() {
       if (Framer.audible(pcm)) {
         b.speech.push(now);
         clearTimeout(b.timer);
-        b.timer = setTimeout(() => flush(i), 500);
+        b.timer = setTimeout(() => flush(i), config.reading ? 800 : 500);
       }
       b.frames.push(Buffer.from(pcm));
       if (!b.speech.length && b.frames.length > 15) {
@@ -184,6 +187,24 @@ async function start() {
     process.stdout.write(h);
   });
   process.stdout.write("OK");
+  if (config.mode === "bet") {
+    function reportMuted() {
+      const mask = ids.reduce((bits, id, seat) => {
+        const state = guild.voiceStates.cache.get(id);
+        return state?.selfMute || state?.serverMute || state?.suppress
+          ? bits | (1 << seat) : bits;
+      }, 0);
+      const header = Buffer.alloc(19);
+      header[0] = 253;
+      header.writeUInt32LE(mask, 1);
+      process.stdout.write(header);
+    }
+    reportMuted();
+    client.on("voiceStateUpdate", (_, state) => {
+      if (!closing && state.guild.id === guild.id && ids.includes(state.id))
+        reportMuted();
+    });
+  }
 }
 lines.on("line", (line) => {
   const data = JSON.parse(line);

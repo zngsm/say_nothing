@@ -1,0 +1,27 @@
+services:
+  zasmine:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile
+    restart: unless-stopped
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp
+    ports:
+      - "127.0.0.1:8766:8766"
+    volumes:
+      - type: bind
+        source: ./.env
+        target: /app/.env
+        read_only: true
+        bind:
+          create_host_path: false
+      - zasmine-state:/data
+    stop_grace_period: 90s
+    mem_limit: 3g
+    cpus: 1.8
+    environment:
+      DSI_DUO_TEST: "0"
+volumes:
+  zasmine-state:

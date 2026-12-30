@@ -122,3 +122,58 @@ T23 음성 진단. countdown부터 정산까지 me.processed_chunks는 본인 �
 - word.submit의 confirmed=false는 초안 저장 또는 준비 취소다. auto=true 및 빈 단어, 방장 question을 함께 사용할 수 있다. confirmed=true에서만 준비되며 전원 준비 시 잠근다.
 인증된 웹 방의 room.snapshot.players[].avatar_url은 /api/me.avatar_url과 동일한 Discord 계정의 CDN PNG 주소다. 사진이 없으면 Discord 기본 아바타를 사용한다. 데모는 생략 가능하다.
 2026-12-27 서버별 프로필 우선으로 변경. /api/me.display_name 및 players[].name은 로그인 시 지정된 Discord 서버의 nick → global_name → username 순서로 결정한다. avatar_url은 서버 전용 사진 → 계정 사진 → Discord 기본 사진 순서다. 기존 필드와 identify 권한 범위 유지.
+
+### 자동 채널 모드
+로그인 시 Gateway로 확인한 서버·음성 채널을 Discord REST로 재검증해 세션 내부에 결합한다. 클라이언트가 제출한 위치는 사용하지 않는다. /api/me 및 WS 필드는 변경하지 않는다. 위치가 없거나 모호한 로그인 또는 이동 후 입장은 403, 같은 서버의 다른 채널은 독립된 방을 사용한다. 다른 채널의 방 ID로는 WS를 구독하지 못한다. 음성 처리 슬롯이 없을 때 게임 시작을 거절하고 snapshot.warning으로 알린다.
+
+### 방장 이양
+WS game.transfer_host 명령은 기존 command_id, game_id, round_id와 payload {"player_id":"대상 Discord ID"}를 사용한다. WAITING, PLAYING, PAUSED, FINISHED에서 현재 방장이 동일 방의 다른 참가자에게만 이양한다. 실제 서버는 두 사람의 음성 채널을 재검사한다. 음성 연결 중에는 거부한다. 성공 시 기존 command.ack과 room.snapshot의 host_id, delegate로 반영한다. delegate는 참가 순서상 방장을 제외한 첫 사람이다. 재경기 시 방장을 유지한다.
+
+## 내기 모드 계약
+game.settings의 mode에 bet 추가. total_rounds와 round_seconds는 기존 schema를 유지하고 bet에서는 진행에 사용하지 않는다. 음성 동의는 consent_local=true, consent_mute=false. 방장 전용 game.next_round의 payload.action은 replace 또는 accumulate이며 PLAYING에서만 허용한다. 기존 game.stop은 현재 라운드까지 합산한다. PLAYING 중 두 명령 모두 ROUND_SETTLING을 거쳐 각각 ROUND_PREPARING 또는 FINISHED로 간다.
+room.snapshot은 PLAYING의 remaining=0을 무제한으로 해석한다. 내기 score는 종료 전 0, 종료 후 100 − hits − silence_penalty로 계산한 총점(음수 허용)이며 큰 값부터 공동 순위를 매긴다. 종료 시 players[]에 hits, silence_penalty, eligible_seconds, seconds를 제공한다. 진행 중 me.input_muted는 본인 Discord 음소거 상태다. 준비 중 me.carried는 지정 대상의 유지 단어 배열이다. 본인 외 players[].word는 누적 단어를 가운데점으로 구분한다. 내기 hits는 빈 객체다. 종료 전 history는 비어 있고 종료 시 history[라운드][사용자ID].counts에 단어별 횟수를 제공한다. 없는 키는 0회로 간주한다.
+
+## 게임센터
+POST /api/playtest/join?game=say|liar|pick|balance|teams|ladder|wheel|quiz. 미지정 시 say. 최초 방 생성만 선택을 적용하며 기존 방은 입장·복귀만 허용한다. OAuth, origin, CSRF, Discord 채널 확인은 유지한다.
+WS game.select {kind}는 WAITING 또는 FINISHED 방장만 실행하며 새 game_id 발행. party.start {teams?, labels?}는 방장만 실행한다. PARTY에서 party.vote {value}는 참가자 ID 또는 밸런스 문자열 0/1, party.answer {value}는 1~50자 문자열을 받는다. game_id, round_id, command_id 검증은 기존과 같다. 퀴즈는 문제마다 round_id 변경. game.stop, game.rematch, game.transfer_host 사용 가능.
+신규 게임 snapshot에 party {kind,voted,votes} 추가. 게임에 따라 topic, role, word, options, counts, liar, caught, teams, steps, bottom, labels, winner, cancelled, prompt, number, picture, missed, answer, solved가 선택적으로 포함된다. 투표 중 다른 사람의 선택, 라이어에게 제시어, 정답 공개 전 퀴즈 정답은 보내지 않는다. 팀과 추첨 결과는 서버가 생성한다.
+로컬 데모 전용 WS /demo/solo/{kind}/{count}는 Origin, loopback, 개발 플래그 검사 후 연결마다 별도 Actor를 만든다. count는 본인 포함 2~10명. 일반 게임 명령과 demo.hit {player_id}를 지원한다. 실서비스에는 마운트하지 않는다.
+
+
+## 2026-12-29 HUB05~07 변경 사항 (이전 내용보다 우선)
+
+party.start에 지목·밸런스 rounds(5/10/15/20), 라이어 variant(classic/blind)와 category(랜덤 또는 주제)를 전달한다. PARTY에서 전원 투표 후 방장만 party.next 가능. party.public의 number, total, topic과 밸런스 options를 표시하고 집계 후 counts를 제공한다. 최종 party.results에는 완료 질문만 포함한다. blind 진행 중 개인에게 자기 단어만 전달하고 역할과 odd_word는 결과 전 공개하지 않는다.
+
+
+## 2026-12-29 Q17 공통 질문 선공개 및 합성어 판정 (이전 규칙 대체)
+
+ROUND_PREPARING에서 내기 외에는 question이 비어 있고 remaining이 0이면 시간 무제한 주제 상의 단계다. question.submit은 방장만 허용하며 text와 confirmed를 받는다. 미공개 초안은 방장 me.question으로만 제공한다. confirmed=true이면 질문을 고정하고 모든 참가자에게 최상위 question을 전송하며 remaining은 60부터 감소한다. 이후 질문 수정은 거절한다. 배정 단계에서만 word.suggest, word.submit이 가능하다. question 필드를 같이 보내는 기존 단일 제출은 거절한다. 참가자 추천은 공개한 질문을 사용한다. 내기는 question이 비어 있어도 바로 배정 가능하다.
+
+
+## HUB18 2026-12-29 라이어 최종 추리 (기존 투표 즉시 종료 규칙 변경)
+라이어 지목 성공 시 PARTY 유지, round_id 갱신, party.guessing=true, liar와 counts 공개. word 및 odd_word 미전송. 라이어만 party.answer {value}로 1~50자 1회 제출한다. NFC·공백·대소문자 정규화 비교. FINISHED의 caught는 투표 적발 여부, guess_result는 correct/wrong/timeout/escaped다.
+
+
+## HUB19 2026-12-30 발음 게임
+game.select kind=pronounce. voice.consent consent_local=true ready=true 이후 game.start 사용. party.start 금지. PARTY에서 party.draw 빈 payload로 현재 차례만 뽑기 또는 재시도. 게임 및 턴 식별자 검증. party.stage=waiting/draw/read/retry/done, reader, cards, side=left/right/null, progress, last={player,passed,length} 또는 null. players.score는 벌점의 음수다. 방장 game.stop 및 game.rematch 지원. demo.read {passed}는 로컬 Solo 전용. 공개 서버에서는 텍스트나 클라이언트 판정을 받지 않는다.
+
+
+## HUB20 2026-12-30 발음 게임 판정
+발음 게임 실패 시 last.card는 1부터 시작하는 카드 번호이며 last.reason은 repeat, pause, mismatch, incomplete 중 하나다. 성공에는 두 필드가 없다.
+
+
+## HUB21 2026-12-30 발음 카드 자유 배치 (기존 방향 강제 규칙 대체)
+발음 게임 party.draw 뒤 기존 카드가 있으면 stage=place, pending=새 카드, side=추천 방향. party.place {position}은 현재 차례인 사람만 호출. 0~기존 카드 수 범위의 정수로 삽입 위치를 정한다. 배치 후 stage=read, position은 새 카드 인덱스, side는 left/right/middle. 첫 장은 위치 0, side=null. 재시도에는 재배치 불가.
+
+
+## REJOIN01 2026-12-30 접속 복구
+POST /api/playtest/join?resume=1은 기존 참가자 복귀 전용이다. 로그인, Origin, CSRF, 현재 음성 채널과 기존 자리 확인 후 기존 room만 반환한다. 새 방·자리 생성 금지. 409 detail은 room_missing, seat_missing, room_limit, room_full, room_finished, game_started를 구분하며 채널 불일치는 403 wrong_channel이다.
+
+
+## JOIN02 · 중간 참여와 이탈 (2026-12-30)
+기존 인증·Origin·CSRF·Discord 채널 검증을 유지한다. POST /api/playtest/join 응답 중 409 game_started 및 room_finished는 offer{game,kind,title,mode,active,count,number,total,full,queued}를 포함할 수 있다. number와 total은 null 가능하다. POST 같은 경로에 queue=<game_id>를 지정해 대기한다. 진행 중 음성 게임은 consent=<mode>가 필수이며 survival은 서버 음소거 동의를 포함한다. 동의 누락은 403 consent_required, 내보내기는 409 removed다. 대기 중에는 3초마다 resume=1로 상태만 확인한다. 대기 등록도 기존 자리로 인정하되 합류 전에는 room ID와 WS 접근을 주지 않는다. POST /api/playtest/leave는 전 단계 즉시 퇴장 또는 대기 취소다.
+room.snapshot에 queue[{id,name,approved}], rebuilding:boolean, players[].grace(초), departed[id]{name,score?,hits?,seconds?,eligible_seconds?,silence_penalty?}, previous_scores[id]{name,score,...}, 추첨 party.draw_ids[] 추가. 내기 진행 중 departed는 이름만 제공한다. history 각 회차에는 해당 시점에 참여한 사용자만 있다. WS roster.approve 및 roster.kick은 기존 명령 봉투와 payload.player_id를 쓰고 현재 방장만 실행한다. game.transfer_host는 진행 중 전체 단계에 허용한다.
+
+
+## CLOUD01 · 채널별 게임방과 선택형 원격 STT (2026-12-30)
+인증된 자동 채널의 POST /api/playtest/join은 활성 방 10개가 모두 차 있으면 새 방만 409 room_limit으로 거절한다. 빈 방은 회수할 수 있다. room.snapshot에 cloud(boolean), voice_busy(boolean), voice_block(차단 사유 또는 빈 문자열)을 제공한다. cloud=true이면 voice.consent의 consent_local=true에 더해 consent_cloud=true가 필요하다. 서바이벌은 기존 consent_mute=true도 필요하다. 409 응답의 offer.cloud=true이면서 진행 중인 음성 게임이면 대기 등록 시 기존 consent와 별도로 cloud=1이 필수다. 거절 시 403 consent_required. 공급자 주소, 자격 증명, 타 방 정보, 사용 예산은 전송하지 않는다.

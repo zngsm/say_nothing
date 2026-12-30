@@ -7,7 +7,7 @@ import pytest
 from backend.actor import Actor
 from backend.ledger import Ledger
 from backend.pipeline import Chunk, Pipeline
-from backend.test_game import begin
+from backend.test_game import begin, ready_at_30
 from backend.test_integration import FakePort
 from poc.executor import Effects
 
@@ -16,7 +16,8 @@ from poc.executor import Effects
 def test_simultaneous_hits_are_scoped_to_speaker(mode):
     game = begin(mode, 2, duo_test=True)
     actor = Actor(game)
-    for game.time in (30, 33, 40):
+    ready_at_30(game)
+    for game.time in (33, 40):
         actor.tick()
     words = {u: game.versions[u][0]["word"] for u in game.players}
 
@@ -62,8 +63,9 @@ def test_round_through_audio_queue_and_restore(mode, n, tmp_path):
     port = FakePort()
     ledger = Ledger(tmp_path / "round.sqlite")
     effects = Effects(ledger, port, "guild", "voice")
-    for game.time in (30, 33):
-        actor.tick()
+    ready_at_30(game)
+    game.time=33
+    actor.tick()
     assert game.phase == "PLAYING"
     game.time = 40
     expected = {u: game.versions[u][0]["word"] for u in game.players}
@@ -132,7 +134,8 @@ def test_cutoff_sent_once_and_remaining_pre_cut_audio_accepted(monkeypatch):
 
     g = begin("survival", 2, duo_test=True)
     actor = Actor(g)
-    for g.time in (30, 33, 40):
+    ready_at_30(g)
+    for g.time in (33, 40):
         actor.tick()
     live = Live(actor)
     live.node = live.worker.proc = SimpleNamespace(returncode=None)

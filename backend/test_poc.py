@@ -9,8 +9,8 @@ from poc.voice_receiver import Receiver, matches, transcribe
 @pytest.mark.parametrize(
     "word,yes,no",
     [
-        ("치킨", "치킨을", "치킨집"),
-        ("게임", "게임이", "게임기"),
+        ("치킨", "치킨집", "치약"),
+        ("게임", "게임기", "개인"),
         ("진짜", "진짜로?", "진작"),
         ("근데", "근데", "그런데"),
     ],

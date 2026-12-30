@@ -65,10 +65,10 @@ def test_weights_preview_and_fallback(monkeypatch):
         else:
             assert pool == {"누나", "형님", "언니", "오빠"}
     monkeypatch.setattr(g.rng, "randrange", lambda limit: 0)
-    assert g.suggest("1", preview=q) == "근데"
-    assert g.suggest("1", preview=q) in related(q)
-    assert g.question == ""
-    g.question = q
+    g.command("1", "question.submit", {"text": q, "confirmed": True})
+    assert g.suggest("1") == "근데"
+    assert g.suggest("1") in related(q)
+    assert g.question == q
     g.lock()
     assert g.versions[target][0]["word"] == "근데"
     g.assign(target)
@@ -77,13 +77,12 @@ def test_weights_preview_and_fallback(monkeypatch):
 
 def test_unconfirmed_draft_can_change_before_ready():
     g = begin()
+    g.command("1", "question.submit", {"text": "영화", "confirmed": True})
     for u in ("2", "3"):
         g.command(u, "word.submit", {"auto": True, "confirmed": True})
-    g.command(
-        "1", "word.submit", {"word": "근데", "question": "스포츠", "confirmed": False}
-    )
-    assert g.phase == "ROUND_PREPARING" and not g.confirmed
+    g.command("1", "word.submit", {"word": "근데", "confirmed": False})
+    assert g.phase == "ROUND_PREPARING" and g.confirmed
     assert g.view("1")["me"]["draft"] == "근데"
     assert g.view("2")["me"]["draft"] == ""
-    g.command("1", "word.submit", {"auto": True, "question": "영화", "confirmed": True})
+    g.command("1", "word.submit", {"auto": True, "confirmed": True})
     assert g.phase == "COUNTDOWN" and g.used <= set(related("영화"))

@@ -2,7 +2,7 @@ from unicodedata import normalize
 
 import pytest
 
-from backend.korean import matches
+from backend.korean import habit_matches, matches, occurrences
 from backend.test_game import play
 
 
@@ -41,8 +41,9 @@ def test_suffix(tail):
         ("진짜", "진작"),
     ],
 )
-def test_no_substrings(word, token):
-    assert not matches(word, token)
+def test_compounds_do_not_expand_habit_learning(word, token):
+    assert not habit_matches(word, token)
+    assert matches(word, token) == (word in token)
 
 
 def test_private_counters_and_hit():
@@ -62,4 +63,27 @@ def test_private_counters_and_hit():
 )
 def test_conversation_tails(tail):
     assert matches("치킨", "치킨" + tail)
-    assert not matches("치킨", "치킨집" + tail)
+    assert matches("치킨", "치킨집" + tail)
+    assert not habit_matches("치킨", "치킨집" + tail)
+
+
+def test_compound_hits():
+    assert not matches("궁", "궁금해")
+    assert not matches("게임", "게 임")
+    assert matches("게임", normalize("NFD", "엔드게임이야"))
+    assert matches("중국", "중국사람")
+    assert list(
+        occurrences(
+            ["게임", "게임기", "중국", "궁"], "엔드게임기 중국사람 게임게임 궁전"
+        )
+    ) == ["게임기", "중국", "게임", "게임"]
+    assert list(occurrences(["중국", "국사람"], "중국사람")) == ["국사람"]
+
+
+@pytest.mark.parametrize("mode", ["score", "survival", "bet"])
+@pytest.mark.parametrize("word,text", [("게임", "엔드게임"), ("중국", "중국사람")])
+def test_real_examples(mode, word, text):
+    g = play(mode)
+    g.versions["1"][0]["word"] = word
+    g.speech_result(g.round_id, "1", 1, "compound", 34, 39, text)
+    assert [h["word"] for h in g.hits.values()] == [word]

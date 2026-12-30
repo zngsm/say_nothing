@@ -7,7 +7,7 @@
     "build": "vite build",
     "typecheck": "tsc",
     "test:e2e": "playwright test",
-    "lint": "prettier --check src.tsx style.css"
+    "lint": "prettier --check src.tsx style.css center.tsx center.css"
   },
   "keywords": [],
   "author": "",

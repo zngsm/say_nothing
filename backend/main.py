@@ -7,13 +7,14 @@ import secrets
 import time
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException, Request, WebSocket
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from backend.actor import Actor
 from backend.game import Game
+from backend.solo import Solo
 
 origin = "http://127.0.0.1:8765"
 
@@ -116,6 +117,33 @@ async def socket(ws: WebSocket, room: str):
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+
+
+@app.websocket("/demo/solo/{kind}/{count}")
+async def solo_session(ws: WebSocket, kind: str, count: int):
+    if not valid(ws):
+        await ws.close()
+        return
+    try:
+        room = Solo(kind, count, time.monotonic, random.SystemRandom())
+    except ValueError:
+        await ws.close()
+        return
+    await ws.accept()
+    try:
+        while True:
+            await ws.send_json(room.snapshot())
+            try:
+                cmd = await asyncio.wait_for(ws.receive_json(), 0.25)
+                await ws.send_json(room.send(cmd))
+            except TimeoutError:
+                continue
+            except (TypeError, ValueError, KeyError, AttributeError):
+                await ws.send_json(
+                    {"error": {"message": "입력과 게임 단계를 확인하세요."}}
+                )
+    except WebSocketDisconnect:
+        return
 
 
 app.mount("/", StaticFiles(directory="frontend/dist", html=True, check_dir=False))

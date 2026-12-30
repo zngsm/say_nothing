@@ -2,7 +2,7 @@
 
 import sqlite3
 
-from backend.korean import matches
+from backend.korean import habit_matches
 from backend.topics import COMMON, TOPICS
 
 VOCAB = frozenset(COMMON).union(*(words.split() for _, words in TOPICS))
@@ -48,7 +48,7 @@ class Habits:
     def observe(self, user, counts, text):
         if counts is None or not text:
             return
-        words = [w for w in VOCAB if matches(w, text)]
+        words = [w for w in VOCAB if habit_matches(w, text)]
         if not words:
             return
         try:

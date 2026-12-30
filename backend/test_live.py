@@ -52,8 +52,8 @@ def test_unanimous_voice_start_and_revoke(mode):
                 "username": "user" + str(seat),
                 "avatar": "abc" if seat == 2 else None,
                 "member": {
-                    1: {"nick": "단풍", "avatar": None},
-                    2: {"nick": "초록이"},
+                    1: {"nick": "나세", "avatar": None},
+                    2: {"nick": "하멜린"},
                     3: {"nick": None, "avatar": "serverpic"},
                 }[seat],
                 "channel_id": "2",
@@ -107,7 +107,7 @@ def test_unanimous_voice_start_and_revoke(mode):
 
         snapshot = send(2)
         assert snapshot["me"]["personalized"] is False
-        assert [p["name"] for p in snapshot["players"]] == ["단풍", "초록이", "user3"]
+        assert [p["name"] for p in snapshot["players"]] == ["나세", "하멜린", "user3"]
         assert (
             snapshot["players"][2]["avatar_url"]
             == "https://cdn.discordapp.com/guilds/1/users/3/avatars/serverpic.png?size=128"

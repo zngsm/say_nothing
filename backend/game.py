@@ -1,11 +1,14 @@
 import re
+from collections import Counter
 from dataclasses import asdict
 from unicodedata import normalize
 from uuid import uuid4
 
 from backend.actor import Settings
-from backend.korean import matches
-from backend.topics import COMMON, related
+from backend.korean import matches, occurrences
+from backend.party import TITLES, Party
+from backend.pronunciation import Reading
+from backend.topics import COMMON, PROMPTS, related
 
 QUESTIONS = [
     "제일 좋아하는 스포츠는?",
@@ -21,6 +24,7 @@ QUESTIONS = [
     "가장 자신 있는 요리는?",
     "어릴 때 꿈은?",
     "한 달 동안 살고 싶은 도시는?",
+    *PROMPTS,
 ]
 
 
@@ -52,6 +56,13 @@ class Score:
         g.score[u] -= 10
 
 
+class Bet:
+    initial, bonus, penalty = 100, 0, 1
+
+    def hit(self, g, u):
+        g.score[u] -= self.penalty
+
+
 DEFAULT_SETTINGS = Settings()
 
 
@@ -70,6 +81,7 @@ class Game:
         self.players = list(players)
         self.names = {}
         self.habits = {}
+        self.recent = {}
         check(
             (1 if lobby else self.min_players) <= len(players) <= 10
             and len(set(players)) == len(players)
@@ -79,6 +91,7 @@ class Game:
         self.reset()
 
     def reset(self):
+        self.party = None
         self.id = uuid4().hex
         self.round_id = None
         self.phase = "WAITING"
@@ -86,33 +99,85 @@ class Game:
         self.order = self.players.copy()
         self.ordinal = 0
         self.history = []
+        self.departed = {}
+        self.previous_scores = {}
+        self.partials = {}
+        self.input_muted = set()
+        self.bet_results = {}
         self.deadline = None
         self.effects = []
         self.out = set()
         self.score = dict.fromkeys(self.players, 0)
-        self.questions = QUESTIONS.copy()
+        self.questions = [q for q in QUESTIONS if q not in self.recent.get("say", [])]
         self.last = {}
         self.hits = {}
         self.versions = {}
+        self.hold = None
         self.offset = 0
         self.epoch = 0
 
+    @property
+    def reading(self):
+        return isinstance(self.party, Reading)
+
     def now(self):
+        if self.hold is not None:
+            return self.hold
         return self.frozen if self.phase == "PAUSED" else self.clock() - self.offset
 
     def enter(self, phase, duration):
         now = self.now()
+        if phase == "FINISHED" and self.settings.mode == "bet":
+            for u in self.score:
+                partial = self.partials.get(u, {})
+                eligible = partial.get("eligible_seconds", 0) + sum(
+                    r[u]["eligible_seconds"] for r in self.history if u in r
+                )
+                spoken = partial.get("seconds", 0) + sum(
+                    r[u]["seconds"] for r in self.history if u in r
+                )
+                penalty = (
+                    3 if eligible >= 300 and spoken + 1e-6 < eligible * 0.01 else 0
+                )
+                self.bet_results[u] = {
+                    "eligible_seconds": eligible,
+                    "seconds": spoken,
+                    "hits": partial.get("hits", 0)
+                    + sum(r[u]["hits"] for r in self.history if u in r),
+                    "silence_penalty": penalty,
+                }
+                self.score[u] -= penalty
         self.phase = phase
         self.deadline = now + duration if duration else None
 
-    def prepare(self):
+    def set_input_muted(self, users):
+        if self.settings.mode != "bet":
+            return
+        if self.phase in ("PLAYING", "PAUSED"):
+            now = self.now()
+            for u in self.input_muted - users:
+                self.excluded[u] += now - self.muted_since.pop(u)
+                self.last_unmute[u] = now
+            for u in users - self.input_muted:
+                self.muted_since[u] = now
+        self.input_muted = users.copy()
+
+    def prepare(self, accumulate=False):
+        self.next_action = None
+        self.previous = {
+            u: {v["word"] for v in self.versions.get(u, [])} for u in self.players
+        }
+        self.carried = {
+            u: [v["word"] for v in self.versions[u]] if accumulate else []
+            for u in self.players
+        }
         self.ordinal += 1
         self.round_id = uuid4().hex
         self.rng.shuffle(self.order)
         self.ready.clear()
         self.drafts = {}
         self.question = ""
-        self.confirmed = False
+        self.confirmed = self.settings.mode == "bet"
         self.out.clear()
         self.hits = {}
         self.versions = {u: [] for u in self.players}
@@ -125,7 +190,7 @@ class Game:
         self.recognized = dict.fromkeys(self.players, 0)
         self.seen = set()
         self.used = set()
-        self.enter("ROUND_PREPARING", 30)
+        self.enter("ROUND_PREPARING", 60 if self.confirmed else None)
 
     def target(self, u):
         return self.order[(self.order.index(u) + 1) % len(self.order)]
@@ -167,30 +232,23 @@ class Game:
         check(
             self.phase == "ROUND_PREPARING"
             and u in self.players
-            and (not question or u == self.host)
+            and (
+                (question and u == self.host and not self.confirmed)
+                or (not question and self.confirmed)
+            )
         )
         key = u, question
-        if preview is not None:
-            check(
-                u == self.host
-                and not question
-                and isinstance(preview, str)
-                and len(preview) <= 200
-            )
-        # A non-host must not learn the private question through suggestions.
+        check(preview is None)
         pool = (
             self.questions
             if question
             else self.weighted_pool(
                 self.target(u),
-                preview
-                if preview is not None
-                else self.question
-                if u == self.host
-                else "",
-                {self.last.get(key)},
+                self.question,
+                {self.last.get(key)} | set(self.carried[self.target(u)]),
             )
         )
+        check(bool(pool))
         choice = self.rng.choice([x for x in pool if x != self.last.get(key)] or pool)
         self.last[key] = choice
         return choice
@@ -214,10 +272,46 @@ class Game:
 
     def lock(self):
         self.exhausted = False
+        if self.settings.mode == "bet":
+            reserved = {word for words in self.carried.values() for word in words}
+            choices = {}
+            for setter in self.order:
+                choice = self.drafts.get(setter)
+                if choice and choice not in reserved:
+                    choices[setter] = choice
+                    reserved.add(choice)
+            for setter in self.order:
+                target = self.target(setter)
+                words = self.carried[target].copy()
+                choice = choices.get(setter)
+                if not choice:
+                    pool = self.weighted_pool(
+                        target, "", reserved | self.previous[target]
+                    )
+                    if not pool and not words:
+                        pool = self.weighted_pool(target, "", reserved)
+                    choice = self.rng.choice(pool) if pool else None
+                if choice:
+                    reserved.add(choice)
+                    words.append(choice)
+                self.versions[target] = [
+                    {
+                        "word": w,
+                        "start": self.now() + 3,
+                        "end": float("inf"),
+                        "hit": False,
+                    }
+                    for w in words
+                ]
+            self.enter("COUNTDOWN", 3)
+            return
         if not self.question:
             self.question = self.suggest(self.host, True)
         if self.question in self.questions:
             self.questions.remove(self.question)
+            recent = self.recent.setdefault("say", [])
+            recent.append(self.question)
+            del recent[:-30]
         # Reserve explicit choices before filling empty seats or duplicates.
         assigned = set()
         for u in self.order:
@@ -234,6 +328,13 @@ class Game:
         self.cut = self.now()
         self.enter("ROUND_SETTLING", 3)
 
+    def publish_question(self):
+        if not self.question:
+            self.question = self.suggest(self.host, True)
+        self.confirmed = True
+
+        self.deadline = self.now() + 60
+
     def tick(self):
         if (
             self.phase == "PAUSED"
@@ -241,11 +342,19 @@ class Game:
             or self.now() < self.deadline
         ):
             return False
-        if self.phase == "ROUND_PREPARING":
+        if self.phase == "PARTY":
+            self.party.tick(self)
+        elif self.phase == "ROUND_PREPARING":
             self.lock()
         elif self.phase == "COUNTDOWN":
             self.start = self.now()
-            self.enter("PLAYING", self.settings.round_seconds)
+            self.excluded = dict.fromkeys(self.players, 0)
+            self.last_unmute = dict.fromkeys(self.players, self.start)
+            self.muted_since = dict.fromkeys(self.input_muted, self.start)
+            self.enter(
+                "PLAYING",
+                None if self.settings.mode == "bet" else self.settings.round_seconds,
+            )
         elif self.phase == "PLAYING":
             self.settle()
             self.cut = self.start + self.settings.round_seconds
@@ -259,29 +368,15 @@ class Game:
                 return False
             for h in pending:
                 h["status"] = "rejected"
-            for u in self.players:
-                if self.spoken(u) >= (self.cut - self.start) * 0.05 and not self.count(
-                    u
-                ):
-                    self.score[u] += self.mode.bonus
-            self.history.append(
-                {
-                    u: {
-                        "words": [a["word"] for a in self.versions[u]],
-                        "score": self.score[u],
-                        "hits": self.count(u),
-                        "seconds": self.spoken(u),
-                        "correct": self.correct[u],
-                        "delta": self.score[u] - self.opening[u],
-                        "survived": u not in self.out,
-                        "participated": self.spoken(u)
-                        >= (self.cut - self.start) * 0.05,
-                    }
-                    for u in self.players
-                }
-            )
-            self.restore()
-            self.enter("ROUND_RESULT", 15)
+            self.record_round()
+            if self.settings.mode == "bet":
+                if self.next_action == "finish":
+                    self.enter("FINISHED", None)
+                else:
+                    self.prepare(self.next_action == "accumulate")
+            else:
+                self.restore()
+                self.enter("ROUND_RESULT", 15)
         elif self.phase == "ROUND_RESULT":
             if self.effects:
                 return False
@@ -290,6 +385,42 @@ class Game:
             else:
                 self.prepare()
         return True
+
+    def record_round(self):
+        for u in self.players:
+            if self.spoken(u) >= (self.cut - self.start) * 0.05 and not self.count(u):
+                self.score[u] += self.mode.bonus
+        self.history.append(
+            {
+                u: {
+                    "words": [a["word"] for a in self.versions[u]],
+                    "score": self.score[u],
+                    "hits": self.count(u),
+                    "seconds": self.spoken(u),
+                    "correct": self.correct[u],
+                    "delta": self.score[u] - self.opening[u],
+                    "survived": u not in self.out,
+                    "participated": self.spoken(u) >= (self.cut - self.start) * 0.05,
+                }
+                for u in self.players
+            }
+        )
+        if self.settings.mode == "bet":
+            for u in self.players:
+                eligible = max(
+                    0, self.muted_since.get(u, self.cut) - self.start - self.excluded[u]
+                )
+                self.history[-1][u].update(
+                    eligible_seconds=eligible,
+                    participated=self.spoken(u) >= eligible * 0.01,
+                )
+                self.history[-1][u]["counts"] = dict(
+                    Counter(
+                        hit["word"]
+                        for hit in self.hits.values()
+                        if hit["player"] == u and hit["status"] != "approved"
+                    )
+                )
 
     def restore(self):
         for u in self.out:
@@ -331,6 +462,13 @@ class Game:
         self.speech[u].append((a, b))
         if text.strip():
             self.recognized[u] += 1
+        if self.settings.mode == "bet":
+            for word in occurrences(
+                (w["word"] for w in self.versions[u] if a >= w["start"]), text
+            ):
+                self.hits[uuid4().hex] = {"player": u, "word": word, "status": "active"}
+                self.mode.hit(self, u)
+            return
         if a < x["start"] or x["hit"] or not matches(x["word"], text):
             return
         x["hit"] = True
@@ -339,14 +477,50 @@ class Game:
         if isinstance(self.mode, Score) and v == len(self.versions[u]):
             self.assign(u)
 
+    @property
+    def delegate(self):
+        return next((player for player in self.players if player != self.host), None)
+
     def command(self, u, t, p):
         check(u in self.players)
         phase = self.phase
         host = u == self.host
         if t.startswith("game.") or t == "question.submit":
             check(host)
-        if t == "game.stop":
+        if t == "game.select":
+            check(phase in ("WAITING", "FINISHED") and not self.effects)
+            kind = p["kind"]
+            check(kind in TITLES)
+            self.settings = Settings()
+            self.reset()
+            if kind == "pronounce":
+                self.settings = Settings(mode="score")
+                self.party = Reading()
+            elif kind != "say":
+                self.party = Party(kind)
+        elif self.party and t != "game.transfer_host":
+            self.party.command(self, u, t, p)
+        elif t == "game.transfer_host":
+            target = p["player_id"]
+            check(target in self.players and target != u)
+            self.host = target
+        elif t == "game.next_round":
+            check(self.settings.mode == "bet" and phase == "PLAYING")
+            check(p["action"] in ("replace", "accumulate"))
+            self.next_action = p["action"]
+            self.settle()
+        elif t == "game.stop":
             check(phase not in ("WAITING", "FINISHED"))
+            if self.settings.mode == "bet":
+                self.next_action = "finish"
+                if phase == "PLAYING":
+                    self.settle()
+                    return
+                if phase == "ROUND_SETTLING":
+                    return
+                if phase == "PAUSED":
+                    self.cut = self.now()
+                    self.record_round()
             self.restore()
             self.enter("FINISHED", None)
         elif t == "game.rematch":
@@ -364,32 +538,38 @@ class Game:
                     and self.min_players <= len(self.players) <= 10
                     and self.ready == set(self.players)
                 )
-                self.mode = Score() if self.settings.mode == "score" else Survival()
+                self.mode = {"score": Score, "survival": Survival, "bet": Bet}[
+                    self.settings.mode
+                ]()
+                self.previous_scores = {}
                 self.score = dict.fromkeys(self.players, self.mode.initial)
                 self.prepare()
         elif phase == "ROUND_PREPARING":
             check(type(p["confirmed"]) == bool)
             if t == "word.submit":
-                if "question" in p:
-                    check(host and isinstance(p["question"], str))
-                    q = p["question"].strip()
-                    check(len(q) <= 200)
+                check(self.confirmed and "question" not in p)
                 if p.get("auto") is True and not p.get("word"):
                     self.drafts.pop(u, None)
                 else:
                     word = clean(p["word"])
                     check(word != self.names.get(self.target(u)))
+                    check(word not in self.carried[self.target(u)])
                     self.drafts[u] = word
-                if "question" in p:
-                    self.question, self.confirmed = q, p["confirmed"]
                 (self.ready.add if p["confirmed"] else self.ready.discard)(u)
             else:
-                check(t == "question.submit")
+                check(
+                    t == "question.submit"
+                    and not self.confirmed
+                    and isinstance(p["text"], str)
+                )
                 q = p["text"].strip()
                 check(len(q) <= 200)
                 self.question = q
-                self.confirmed = p["confirmed"]
-            if len(self.ready) == len(self.players) and self.confirmed:
+                if p["confirmed"]:
+                    self.publish_question()
+            if len(self.ready) == len(self.players) and (
+                self.confirmed or self.settings.mode == "bet"
+            ):
                 self.lock()
         elif t == "game.resume":
             check(phase == "PAUSED" and not self.exhausted and not self.effects)
@@ -401,6 +581,7 @@ class Game:
             self.frozen = self.now()
             self.phase = "PAUSED"
         elif t == "word.guess":
+            check(self.settings.mode != "bet")
             check(
                 phase == "PLAYING"
                 and u not in self.out
@@ -421,8 +602,10 @@ class Game:
                 self.assign(u)
         else:
             check(phase in ("PLAYING", "ROUND_SETTLING"))
+            check(self.settings.mode != "bet")
             h = self.hits[p["violation_id"]]
             who = h["player"]
+            check(who in self.players)
             if t == "violation.appeal":
                 check(who == u and h["status"] == "active")
                 h["status"] = "pending"
@@ -432,7 +615,7 @@ class Game:
                     and h["status"] == "pending"
                     and type(p["approved"]) == bool
                 )
-                check(u == (self.players[1] if who == self.host else self.host))
+                check(u == (self.delegate if who == self.host else self.host))
                 h["status"] = "approved" if p["approved"] else "rejected"
                 if p["approved"]:
                     self.score[who] += self.mode.penalty
@@ -453,12 +636,14 @@ class Game:
         def key(u):
             return (
                 -self.score[u],
-                sum(r[u]["hits"] for r in self.history)
+                sum(r[u]["hits"] for r in self.history if u in r)
                 if self.settings.mode == "score"
                 else 0,
             )
 
-        ordered = sorted(self.players, key=key)
+        ordered = sorted(
+            self.score if self.settings.mode == "bet" else self.players, key=key
+        )
         values = [key(u) for u in ordered]
         return {u: values.index(key(u)) + 1 for u in ordered}
 
@@ -474,8 +659,17 @@ class Game:
                 "ready": i in self.ready,
                 "alive": i not in self.out,
             }
+            if self.settings.mode == "bet":
+                if self.phase == "FINISHED":
+                    row.update(self.bet_results[i])
+                else:
+                    row["score"] = 0
             if show and i != u:
-                row["word"] = self.versions[i][-1]["word"]
+                row["word"] = (
+                    " · ".join(v["word"] for v in self.versions[i])
+                    if self.settings.mode == "bet"
+                    else self.versions[i][-1]["word"]
+                )
             rows.append(row)
         me = {"id": u}
         if prep:
@@ -495,7 +689,31 @@ class Game:
                 and self.now() - max((b for _, b in self.speech[u]), default=self.start)
                 >= 30,
             )
+            if self.settings.mode == "bet":
+                me["input_muted"] = (
+                    self.phase in ("PLAYING", "COUNTDOWN") and u in self.input_muted
+                )
+                me["quiet"] = (
+                    self.phase == "PLAYING"
+                    and u not in self.input_muted
+                    and self.now()
+                    - max(
+                        self.last_unmute[u],
+                        max((b for _, b in self.speech[u]), default=self.start),
+                    )
+                    >= 180
+                )
+        if self.settings.mode == "bet" and self.phase == "FINISHED":
+            hits, history = {}, self.history.copy()
+        elif self.settings.mode == "bet":
+            history = []
+            hits = {}
+            if prep:
+                me["carried"] = self.carried[self.target(u)].copy()
+        else:
+            hits, history = self.hits.copy(), self.history.copy()
         return {
+            **({"party": self.party.view(self, u)} if self.party else {}),
             "game_id": self.id,
             "round_id": self.round_id,
             "phase": self.phase,
@@ -503,11 +721,23 @@ class Game:
             "remaining": max(0, (self.deadline or 0) - self.now()),
             "settings": asdict(self.settings),
             "host_id": self.host,
-            "question": self.question if show else "",
+            "question": self.question if show or (prep and self.confirmed) else "",
             "players": rows,
             "me": me,
-            "hits": self.hits.copy(),
-            "history": self.history.copy(),
+            "hits": hits,
+            "history": history,
             "ranks": self.ranking() if self.phase == "FINISHED" else {},
-            "delegate": self.players[1] if len(self.players) > 1 else None,
+            "previous_scores": self.previous_scores,
+            "departed": {
+                i: {
+                    "name": name,
+                    **(
+                        {"score": self.score[i], **self.bet_results.get(i, {})}
+                        if self.phase == "FINISHED" or self.settings.mode != "bet"
+                        else {}
+                    ),
+                }
+                for i, name in self.departed.items()
+            },
+            "delegate": self.delegate,
         }

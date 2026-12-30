@@ -71,7 +71,16 @@ def test_discord_room():
             assert c.post("/api/playtest/join").status_code == 403
             response = c.post("/api/playtest/join", headers=headers)
             if seat == 11:
-                assert response.status_code == 409
+                assert (
+                    response.status_code == 409
+                    and response.json()["detail"] == "room_full"
+                )
+                assert (
+                    c.post("/api/playtest/join?resume=1", headers=headers).json()[
+                        "detail"
+                    ]
+                    == "seat_missing"
+                )
                 break
             path = "wss://test.example/ws/rooms/" + response.json()["room"]
             with pytest.raises(WebSocketDisconnect), c.websocket_connect(path):
@@ -113,8 +122,22 @@ def test_discord_room():
                 "x-csrf-token": c.get("/api/me").json()["csrf_token"],
             }
 
+        seat = 2
+        headers = relogin()
+        assert (
+            c.post("/api/playtest/join?resume=1", headers=headers).json()["room"]
+            == snap["room_id"]
+        )
+        assert (
+            c.post("/api/playtest/join?resume=1", headers={"origin": base}).status_code
+            == 403
+        )
+        missing.add("2")
+        assert c.post("/api/playtest/join?resume=1", headers=headers).status_code == 403
+        missing.clear()
         seat = 11
-        assert c.post("/api/playtest/join", headers=relogin()).status_code == 409
+        denied = c.post("/api/playtest/join", headers=relogin())
+        assert denied.status_code == 409 and denied.json()["detail"] == "game_started"
         seat = 1
         headers = relogin()
         assert (

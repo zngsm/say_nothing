@@ -21,7 +21,9 @@ def owned(entries, uid, bot, key):
     return False
 
 
-async def reconcile(env, transport=None, path="mute.sqlite"):
+async def reconcile(
+    env, transport=None, path="mute.sqlite", *, all_guilds=False, channel=None
+):
     ledger = Ledger(path)
     try:
         pending = ledger.pending()
@@ -35,7 +37,9 @@ async def reconcile(env, transport=None, path="mute.sqlite"):
             trust_env=False,
         ) as api:
             for key, g, u, c, _, _state in pending:
-                if g != env["DISCORD_GUILD_ID"]:
+                if (not all_guilds and g != env["DISCORD_GUILD_ID"]) or (
+                    channel is not None and c != channel
+                ):
                     continue
                 ledger.mark(key, "RESTORE_REQUIRED")
                 try:
@@ -80,6 +84,11 @@ async def reconcile(env, transport=None, path="mute.sqlite"):
                     AttributeError,
                 ):
                     ledger.mark(key, "RESTORE_REQUIRED")
-        return {row[2] for row in ledger.pending()}
+        return {
+            row[2]
+            for row in ledger.pending()
+            if (all_guilds or row[1] == env["DISCORD_GUILD_ID"])
+            and (channel is None or row[3] == channel)
+        }
     finally:
         ledger.db.close()

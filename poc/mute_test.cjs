@@ -31,8 +31,7 @@ async function run() {
   if (matches.length !== 1) throw Error();
   const member = matches[0].member;
   if (
-    !member.manageable ||
-    member.user.bot ||
+    !require("./moderation.cjs").eligible(member) ||
     !g.channels.cache
       .get(channel)
       .permissionsFor(g.members.me)

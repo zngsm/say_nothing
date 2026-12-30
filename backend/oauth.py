@@ -40,7 +40,7 @@ async def guild_profile(api, env, profile, state):
     return name, f"https://cdn.discordapp.com/{image}"
 
 
-def create_app(env, transport=None, clock=time.monotonic):
+def create_app(env, transport=None, clock=time.monotonic, *, directory=None):
     origin = env["PUBLIC_BASE_URL"]
     host = urlsplit(origin).hostname
     redirect = env["DISCORD_REDIRECT_URI"]
@@ -144,8 +144,22 @@ def create_app(env, transport=None, clock=time.monotonic):
                 uid = profile["id"]
                 if not uid.isdecimal():
                     raise HTTPException(403)
+                if directory:
+                    try:
+                        location = await directory.lookup(uid)
+                    except HTTPException:
+                        return retry(
+                            "봇 연결을 확인 중입니다. 잠시 후 다시 시도해 주세요.", 503
+                        )
+                    if not location:
+                        return retry(
+                            "봇이 설치되어 있고 연결 권한이 있는 일반 음성 채널 한 곳에 들어간 후 다시 로그인해 주세요."
+                        )
+                else:
+                    location = env["DISCORD_GUILD_ID"], env["DISCORD_VOICE_CHANNEL_ID"]
+                guild, channel_id = location
                 voice = await api.get(
-                    f"guilds/{env['DISCORD_GUILD_ID']}/voice-states/{uid}",
+                    f"guilds/{guild}/voice-states/{uid}",
                     headers={"Authorization": "Bot " + env["DISCORD_BOT_TOKEN"]},
                 )
                 if voice.status_code not in (200, 404):
@@ -155,14 +169,17 @@ def create_app(env, transport=None, clock=time.monotonic):
                     )
                 if (
                     voice.status_code == 404
-                    or voice.json().get("channel_id") != env["DISCORD_VOICE_CHANNEL_ID"]
+                    or voice.json().get("channel_id") != channel_id
                 ):
                     return retry(
                         "로그인한 Discord 계정으로 지정된 음성 채널에 입장한 뒤 이 화면에서 다시 로그인해 주세요.",
-                        channel=True,
+                        channel=not directory,
                     )
-                name, avatar_url = await guild_profile(api, env, profile, voice.json())
+                name, avatar_url = await guild_profile(
+                    api, {**env, "DISCORD_GUILD_ID": guild}, profile, voice.json()
+                )
                 identity = {
+                    "_location": location,
                     "id": uid,
                     "display_name": name,
                     "avatar_url": avatar_url,
@@ -187,7 +204,7 @@ def create_app(env, transport=None, clock=time.monotonic):
 
     @app.get("/api/me")
     async def me(request: Request):
-        return current(request)
+        return {k: v for k, v in current(request).items() if k != "_location"}
 
     @app.post("/auth/logout")
     async def logout(request: Request):

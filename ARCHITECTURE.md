@@ -81,3 +81,11 @@ Question 및 WordSuggestion은 static pool; 사용 이력은 해당 라운드/�
 
 ## 관측성
 구조 로그는 room/game/round opaque ID, event ID, 경고/error code, 큐 길이, STT latency, mute restore status만. 원본 음성/전체 transcript/secret word/토큰 로깅 금지. metrics: queue depth, dropped chunks, latency histogram, provider failures, mute outstanding, active rooms, websocket reconnect. 단어 검출 품질은 동의한 테스트 데이터로 별도 평가.
+
+
+## HUB19 2026-12-30 발음 게임
+발음 게임은 기존 Discord DAVE 로컬 음성 경로와 단일 음성 게임 제한을 사용한다. 현재 차례에만 해당 좌석에 0이 아닌 턴 번호를 전송한다. 이전 턴과 다른 사람의 결과는 무시한다. 인식 결과를 NFC로 정규화하고 공백·구두점을 제거한 뒤 카드별 허용 표기(예 원리/월리, 논리/놀리, 신라/실라) 중 일치하는 경로의 진행 위치만 유지한다. 카드 간 짧게 끊어 읽는 것을 권장한다. 개인화 관찰 제외. STT가 교정한 발음과 실제 음소를 구별할 수 없는 한계가 있다.
+
+
+## CLOUD01 · 채널별 게임방과 선택형 원격 STT (2026-12-30)
+단일 프로세스에서 (guild_id, channel_id)별 Actor 및 인증 범위를 분리하고 음성 슬롯과 클라우드 시간 한도를 공유한다. 기존 Node DAVE 수신기와 모더레이션 원장은 호스트에서 실행한다. STT_MODE=MODAL인 경우에만 별도 Remote 어댑터가 전원 동의를 검사해 인증된 HTTP 경로로 음성 구간을 전달한다. 시간 추정치는 SQLite에 UTC 날짜와 초 단위로만 기록한다. Linux Compose는 Uvicorn 한 프로세스, 루프백 포트, 읽기 전용 앱과 설정, 영속 상태 볼륨을 사용한다. 운영 절차는 docs/CLOUD_HOSTING.md에 있다.

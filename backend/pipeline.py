@@ -110,20 +110,24 @@ class Pipeline:
             and c.epoch == g.epoch
             and c.user in self.permits
             and c.user not in g.out
-            and g.phase in ("PLAYING", "ROUND_SETTLING")
-            and 1 <= c.version <= len(g.versions[c.user])
-            and (g.phase == "PLAYING" or (c.end <= g.cut and g.now() < g.deadline))
+            and (
+                g.party.accepts(g, c.user, c.version)
+                if g.reading
+                else (
+                    g.phase in ("PLAYING", "ROUND_SETTLING")
+                    and 1 <= c.version <= len(g.versions[c.user])
+                    and (
+                        g.phase == "PLAYING"
+                        or (c.end <= g.cut and g.now() < g.deadline)
+                    )
+                )
+            )
         )
 
     def submit(self, c, channel, bot):
         self.actor.tick()
         g = self.actor.game
-        if (
-            bot
-            or channel != self.channel
-            or g.phase not in ("PLAYING", "ROUND_SETTLING")
-            or not self.allowed(c)
-        ):
+        if bot or channel != self.channel or not self.allowed(c):
             return False
         if (
             not 6400 <= len(c.pcm) <= 128000
@@ -153,12 +157,17 @@ class Pipeline:
                 c.pcm,
                 lambda: self.allowed(c),
                 lambda: all(self.permits.get(u, False) for u in g.players),
+                timeout=70 if self.mode == "CLOUD" else 2,
             )
         )
         try:
             text = await self.active
             self.actor.tick()
             if text is not None and self.allowed(c):
+                if g.reading:
+                    g.party.consume(g, c, text)
+                    self.actor.sequence += 1
+                    return
                 before = len(g.seen)
                 g.speech_result(
                     c.round_id,
